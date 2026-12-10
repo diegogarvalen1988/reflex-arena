@@ -3,7 +3,7 @@
 Desafío de reflejos mobile-first creado en el **Supabase Builder Day Santiago (10 dic 2026)**.
 Abre el enlace en tu teléfono, juega cinco rondas rápidas y compara tu promedio en la tabla global.
 
-- **Juego (Vercel):** _pendiente_
+- **Juego (Vercel):** https://turbo-hazel-0szc8u0.tmp.now (despliegue temporal; ver Limitaciones)
 - **Repositorio:** https://github.com/diegogarvalen1988/reflex-arena
 
 ## Cómo se juega
@@ -64,3 +64,4 @@ Activa **Anonymous sign-ins** en Authentication → Providers.
 - Los tiempos se miden en el navegador y se envían desde el cliente: **un usuario técnico podría enviar puntajes falsos**. Hay validaciones de rango en la base de datos (80–3000 ms), RLS por identidad y un límite de 1 partida cada 5 s, pero no es antitrampas real.
 - Una identidad anónima vive en el navegador: si borras datos del sitio, obtienes un jugador nuevo.
 - La latencia de pantalla/táctil varía entre dispositivos, así que las comparaciones entre teléfonos no son exactas.
+- El despliegue actual de Vercel es **temporal** (creado sin sesión de Vercel durante el hackathon) y expira si no se reclama; el despliegue automático desde GitHub queda pendiente de conectar el proyecto a una cuenta de Vercel.
