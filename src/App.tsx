@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent as RPointerEvent } from 'react'
 import {
+  currentUserId,
   fetchLeaderboard,
   isOnline,
   saveRun,
@@ -7,30 +8,62 @@ import {
   validateAlias,
   type LeaderRow,
 } from './supabase'
-
-const TOTAL_ROUNDS = 5
-const MIN_DELAY = 1200
-const MAX_DELAY = 3800
-const FEEDBACK_MS = 900
+import {
+  CLASSIC_ROUNDS,
+  MODES,
+  SPEED_SECONDS,
+  SURVIVAL_LIVES,
+  delayRange,
+  difficulty,
+  isBetter,
+  multiplier,
+  scoreError,
+  scoreHit,
+  summarize,
+  targetSize,
+  timeLimit,
+  type Mode,
+  type Outcome,
+  type RoundResult,
+  type Summary,
+} from './engine'
+import { canVibrate, prefs, setHaptic, setSound, sfx, unlockAudio } from './feedback'
 
 type Screen = 'home' | 'game' | 'result' | 'board'
-type Phase = 'ready' | 'waiting' | 'go' | 'hit' | 'false' | 'done'
-type RoundResult = { ms: number | null } // null = salida falsa
+type Phase = 'countdown' | 'waiting' | 'go' | Outcome | 'done'
 
-const LS_BEST = 'reflex-arena:best-avg'
 const LS_ALIAS = 'reflex-arena:alias'
+const LS_OLD_BEST = 'reflex-arena:best-avg'
+const MODE_LIST: Mode[] = ['classic', 'speed', 'survival']
 
-function readNum(key: string): number | null {
-  const v = Number(localStorage.getItem(key))
-  return Number.isFinite(v) && v > 0 ? v : null
+type PB = { avg: number | null; score: number }
+function readPB(mode: Mode): PB | null {
+  try {
+    const raw = localStorage.getItem(`reflex-arena:pb:${mode}`)
+    if (raw) return JSON.parse(raw) as PB
+  } catch {
+    /* ignorar */
+  }
+  if (mode === 'classic') {
+    const old = Number(localStorage.getItem(LS_OLD_BEST))
+    if (Number.isFinite(old) && old > 0) return { avg: old, score: 0 }
+  }
+  return null
+}
+function writePB(mode: Mode, s: Summary) {
+  localStorage.setItem(`reflex-arena:pb:${mode}`, JSON.stringify({ avg: s.avg, score: s.score }))
+  if (mode === 'classic' && s.avg) localStorage.setItem(LS_OLD_BEST, String(s.avg))
 }
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('home')
+  const [mode, setMode] = useState<Mode>('classic')
   const [results, setResults] = useState<RoundResult[]>([])
   const [gameKey, setGameKey] = useState(0)
 
-  const startGame = () => {
+  const startGame = (m: Mode = mode) => {
+    unlockAudio() // dentro del gesto del usuario
+    setMode(m)
     setResults([])
     setGameKey((k) => k + 1)
     setScreen('game')
@@ -39,10 +72,13 @@ export default function App() {
   return (
     <div className="app">
       <div className="grid-bg" aria-hidden="true" />
-      {screen === 'home' && <Home onPlay={startGame} onBoard={() => setScreen('board')} />}
+      <div className="glow glow-a" aria-hidden="true" />
+      <div className="glow glow-b" aria-hidden="true" />
+      {screen === 'home' && <Home mode={mode} onPlay={startGame} onBoard={() => setScreen('board')} />}
       {screen === 'game' && (
         <Game
           key={gameKey}
+          mode={mode}
           onExit={() => setScreen('home')}
           onFinish={(r) => {
             setResults(r)
@@ -51,9 +87,15 @@ export default function App() {
         />
       )}
       {screen === 'result' && (
-        <Result results={results} onReplay={startGame} onBoard={() => setScreen('board')} onHome={() => setScreen('home')} />
+        <Result
+          mode={mode}
+          results={results}
+          onReplay={() => startGame(mode)}
+          onBoard={() => setScreen('board')}
+          onHome={() => setScreen('home')}
+        />
       )}
-      {screen === 'board' && <Board onPlay={startGame} onHome={() => setScreen('home')} />}
+      {screen === 'board' && <Board initialMode={mode} onPlay={startGame} onHome={() => setScreen('home')} />}
       <footer className="disclaimer">
         Medición recreativa hecha en tu navegador. No es una certificación oficial de reflejos.
       </footer>
@@ -61,14 +103,50 @@ export default function App() {
   )
 }
 
+/* ---------------- Ajustes ---------------- */
+
+function Toggles() {
+  const [sound, setS] = useState(prefs.sound)
+  const [haptic, setH] = useState(prefs.haptic)
+  return (
+    <div className="toggles">
+      <button
+        className={`chip ${sound ? 'on' : ''}`}
+        aria-pressed={sound}
+        onClick={() => {
+          setSound(!sound)
+          setS(!sound)
+        }}
+      >
+        {sound ? '🔊' : '🔇'} Sonido
+      </button>
+      {canVibrate && (
+        <button
+          className={`chip ${haptic ? 'on' : ''}`}
+          aria-pressed={haptic}
+          onClick={() => {
+            setHaptic(!haptic)
+            setH(!haptic)
+          }}
+        >
+          📳 Vibración
+        </button>
+      )}
+    </div>
+  )
+}
+
 /* ---------------- Inicio ---------------- */
 
-function Home({ onPlay, onBoard }: { onPlay: () => void; onBoard: () => void }) {
-  const best = readNum(LS_BEST)
+function Home({ mode, onPlay, onBoard }: { mode: Mode; onPlay: (m: Mode) => void; onBoard: () => void }) {
+  const [sel, setSel] = useState<Mode>(mode)
+  const alias = localStorage.getItem(LS_ALIAS)
+  const pb = readPB(sel)
   return (
     <main className="screen home">
+      <Toggles />
       <div className="logo" aria-hidden="true">
-        <svg viewBox="0 0 64 64" width="72" height="72">
+        <svg viewBox="0 0 64 64" width="64" height="64">
           <path d="M36 6 14 36h16l-4 22 24-32H34z" fill="currentColor" />
         </svg>
       </div>
@@ -76,293 +154,531 @@ function Home({ onPlay, onBoard }: { onPlay: () => void; onBoard: () => void }) 
         REFLEX<span>ARENA</span>
       </h1>
       <p className="tagline">
-        Cinco rondas. Espera la señal <strong>¡YA!</strong> y toca lo más rápido que puedas.
-        Si te adelantas, pierdes la ronda.
+        Espera <strong>¡YA!</strong>, toca el objetivo y encadena combos. Si te adelantas, pierdes.
       </p>
-      <button className="btn btn-primary btn-xl" onClick={onPlay} autoFocus>
-        Jugar
+      <div className="modes" role="radiogroup" aria-label="Modo de juego">
+        {MODE_LIST.map((m) => (
+          <button
+            key={m}
+            role="radio"
+            aria-checked={sel === m}
+            className={`mode-card mode-${m} ${sel === m ? 'sel' : ''}`}
+            onClick={() => setSel(m)}
+            onDoubleClick={() => onPlay(m)}
+          >
+            <span className="mode-name">{MODES[m].name}</span>
+            <span className="mode-tag">{MODES[m].tagline}</span>
+          </button>
+        ))}
+      </div>
+      <button className="btn btn-primary btn-xl" onClick={() => onPlay(sel)} autoFocus>
+        Jugar {MODES[sel].name}
       </button>
+      <p className="muted small">
+        {pb
+          ? `Tu récord en ${MODES[sel].name}: ${sel === 'classic' ? `${pb.avg} ms` : `${pb.score.toLocaleString('es-CL')} pts`}`
+          : MODES[sel].rule}
+        {alias && <> · Jugador: <strong className="cyan">{alias}</strong></>}
+      </p>
       <button className="btn btn-ghost" onClick={onBoard}>
-        Tabla de posiciones
+        🏆 Rankings
       </button>
-      {best && <p className="muted">Tu récord personal: <strong className="lime">{best} ms</strong></p>}
     </main>
   )
 }
 
 /* ---------------- Partida ---------------- */
 
-function Game({ onFinish, onExit }: { onFinish: (r: RoundResult[]) => void; onExit: () => void }) {
-  const [round, setRound] = useState(0) // índice 0..4
-  const [phase, setPhase] = useState<Phase>('ready')
-  const [lastMs, setLastMs] = useState<number | null>(null)
+type Target = { x: number; y: number; size: number }
+type Burst = { id: number; x: number; y: number; hue: string }
+
+function Game({ mode, onFinish, onExit }: { mode: Mode; onFinish: (r: RoundResult[]) => void; onExit: () => void }) {
+  const [phase, setPhaseState] = useState<Phase>('countdown')
+  const [count, setCount] = useState(3)
+  const [round, setRound] = useState(0)
+  const [combo, setCombo] = useState(0)
+  const [score, setScore] = useState(0)
+  const [lives, setLives] = useState(SURVIVAL_LIVES)
+  const [target, setTarget] = useState<Target | null>(null)
+  const [last, setLast] = useState<RoundResult | null>(null)
+  const [bursts, setBursts] = useState<Burst[]>([])
+  const [timeLeft, setTimeLeft] = useState(SPEED_SECONDS * 1000)
+
+  const arenaRef = useRef<HTMLDivElement>(null)
+  const phaseRef = useRef<Phase>('countdown')
   const resultsRef = useRef<RoundResult[]>([])
-  const [, force] = useState(0)
-
-  const timerRef = useRef<number | null>(null)
-  const rafRef = useRef<number | null>(null)
-  const goAtRef = useRef<number | null>(null)
-  const lockedRef = useRef(true) // true = los toques no cuentan
-  const phaseRef = useRef<Phase>('ready')
   const roundRef = useRef(0)
+  const comboRef = useRef(0)
+  const livesRef = useRef(SURVIVAL_LIVES)
+  const goAtRef = useRef<number | null>(null)
+  const lockedRef = useRef(true)
+  const timers = useRef(new Set<number>())
+  const rafRef = useRef<number | null>(null)
+  const speedEndRef = useRef<number | null>(null)
+  const finishedRef = useRef(false)
+  const burstId = useRef(0)
 
-  const clearTimers = () => {
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+  const setPhase = (p: Phase) => {
+    phaseRef.current = p
+    setPhaseState(p)
+  }
+  const later = (fn: () => void, ms: number) => {
+    const id = window.setTimeout(() => {
+      timers.current.delete(id)
+      fn()
+    }, ms)
+    timers.current.add(id)
+  }
+  const clearAll = () => {
+    timers.current.forEach((id) => window.clearTimeout(id))
+    timers.current.clear()
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
-    timerRef.current = null
     rafRef.current = null
   }
 
-  const setP = (p: Phase) => {
-    phaseRef.current = p
-    setPhase(p)
-  }
+  const finish = useCallback(() => {
+    if (finishedRef.current) return
+    finishedRef.current = true
+    lockedRef.current = true
+    clearAll()
+    setTarget(null)
+    setPhase('done')
+    later(() => onFinish(resultsRef.current), 450)
+  }, [onFinish])
 
   const startRound = useCallback(() => {
-    clearTimers()
+    if (finishedRef.current) return
+    if (mode === 'speed' && speedEndRef.current && performance.now() >= speedEndRef.current) return finish()
+    const d = difficulty(mode, roundRef.current)
+    const [lo, hi] = delayRange(mode, d)
     goAtRef.current = null
     lockedRef.current = false
-    setLastMs(null)
-    setP('waiting')
-    const delay = MIN_DELAY + Math.random() * (MAX_DELAY - MIN_DELAY)
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null
-      setP('go')
-      // marca el inicio cuando el frame con "¡YA!" está por pintarse
+    setTarget(null)
+    setPhase('waiting')
+    later(() => {
+      const rect = arenaRef.current?.getBoundingClientRect()
+      const w = rect?.width ?? 320
+      const h = rect?.height ?? 400
+      const size = targetSize(d, Math.min(w, h))
+      const pad = 12
+      setTarget({
+        size,
+        x: pad + Math.random() * Math.max(0, w - size - pad * 2),
+        y: pad + Math.random() * Math.max(0, h - size - pad * 2),
+      })
+      setPhase('go')
+      sfx.go()
       rafRef.current = requestAnimationFrame(() => {
         rafRef.current = null
         goAtRef.current = performance.now()
       })
-    }, delay)
-  }, [])
+      later(() => resolve(scoreError('slow')), timeLimit(mode, d))
+    }, lo + Math.random() * (hi - lo))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, finish])
 
-  const recordAndAdvance = (res: RoundResult) => {
+  const resolve = (res: RoundResult) => {
+    if (lockedRef.current || finishedRef.current) return
+    lockedRef.current = true
+    clearAll()
+    // las ronda de Speed no deben cancelar el reloj global
+    if (mode === 'speed' && speedEndRef.current) {
+      const left = speedEndRef.current - performance.now()
+      if (left <= 0) {
+        resultsRef.current = [...resultsRef.current, res]
+        return finish()
+      }
+      later(finish, left)
+    }
     resultsRef.current = [...resultsRef.current, res]
-    force((n) => n + 1)
+    comboRef.current = res.combo
+    setCombo(res.combo)
+    setScore((s) => s + res.points)
+    setLast(res)
+    setPhase(res.kind)
+    if (res.kind === 'hit') {
+      const prevMult = multiplier(res.combo - 1)
+      if (res.combo >= 2 && multiplier(res.combo) > prevMult) sfx.combo(res.combo)
+      else sfx.hit(res.combo)
+    } else {
+      sfx.error()
+      if (mode === 'survival') {
+        livesRef.current -= 1
+        setLives(livesRef.current)
+      }
+    }
     const next = roundRef.current + 1
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null
-      if (next >= TOTAL_ROUNDS) {
-        setP('done')
-        onFinish(resultsRef.current)
-      } else {
+    const done =
+      (mode === 'classic' && next >= CLASSIC_ROUNDS) || (mode === 'survival' && livesRef.current <= 0)
+    later(
+      () => {
+        if (done) return finish()
         roundRef.current = next
         setRound(next)
         startRound()
-      }
-    }, FEEDBACK_MS)
+      },
+      mode === 'speed' ? 380 : 800,
+    )
   }
 
-  const handleTap = () => {
-    const p = phaseRef.current
-    if (p === 'ready') {
-      startRound()
-      return
-    }
-    if (lockedRef.current) return
-    if (p === 'waiting') {
-      lockedRef.current = true
-      clearTimers()
-      setP('false')
-      recordAndAdvance({ ms: null })
-      return
-    }
-    if (p === 'go') {
-      const now = performance.now()
-      const start = goAtRef.current ?? now
-      lockedRef.current = true
-      clearTimers()
-      const ms = Math.max(1, Math.round(now - start))
-      setLastMs(ms)
-      setP('hit')
-      recordAndAdvance({ ms })
-    }
-  }
-
-  // limpieza al desmontar / reiniciar
-  useEffect(() => () => clearTimers(), [])
-
-  // teclado: Espacio o Enter
-  const tapRef = useRef(handleTap)
-  tapRef.current = handleTap
+  // cuenta regresiva
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.repeat) return
-      if (e.code === 'Space' || e.code === 'Enter') {
-        e.preventDefault()
-        tapRef.current()
-      } else if (e.code === 'Escape') {
-        onExit()
+    sfx.tick()
+    let n = 3
+    const step = () => {
+      n -= 1
+      if (n > 0) {
+        setCount(n)
+        sfx.tick()
+        later(step, 650)
+      } else {
+        if (mode === 'speed') {
+          speedEndRef.current = performance.now() + SPEED_SECONDS * 1000
+          later(finish, SPEED_SECONDS * 1000)
+        }
+        startRound()
       }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onExit])
+    later(step, 650)
+    const t = timers.current
+    return () => {
+      t.forEach((id) => window.clearTimeout(id))
+      t.clear()
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
-  const done = resultsRef.current
-  const label: Record<Phase, { big: string; small: string }> = {
-    ready: { big: 'TOCA PARA EMPEZAR', small: 'Toca cuando la pantalla diga ¡YA!' },
-    waiting: { big: 'ESPERA…', small: 'No toques todavía' },
-    go: { big: '¡YA!', small: '¡Toca ahora!' },
-    hit: { big: `${lastMs ?? ''} ms`, small: 'Reacción válida' },
-    false: { big: 'SALIDA FALSA', small: 'Tocaste antes de la señal. Ronda perdida.' },
-    done: { big: 'FIN', small: 'Calculando resultado…' },
+  // reloj de Speed
+  useEffect(() => {
+    if (mode !== 'speed') return
+    const id = window.setInterval(() => {
+      if (speedEndRef.current) setTimeLeft(Math.max(0, speedEndRef.current - performance.now()))
+    }, 100)
+    return () => window.clearInterval(id)
+  }, [mode])
+
+  const addBurst = (x: number, y: number, perfect: boolean) => {
+    const id = ++burstId.current
+    setBursts((b) => [...b, { id, x, y, hue: perfect ? 'lime' : 'cyan' }])
+    window.setTimeout(() => setBursts((b) => b.filter((p) => p.id !== id)), 700)
   }
+
+  const hitNow = (cx?: number, cy?: number) => {
+    const now = performance.now()
+    const ms = Math.max(1, Math.round(now - (goAtRef.current ?? now)))
+    // < 80 ms no es humanamente posible: se trata como anticipación (salida falsa)
+    if (ms < 80) return resolve(scoreError('false'))
+    const res = scoreHit(ms, comboRef.current)
+    if (target && !lockedRef.current) {
+      addBurst(cx ?? target.x + target.size / 2, cy ?? target.y + target.size / 2, !!res.bonus)
+    }
+    resolve(res)
+  }
+
+  const onArenaDown = () => {
+    const p = phaseRef.current
+    if (lockedRef.current) return
+    if (p === 'waiting') resolve(scoreError('false'))
+    else if (p === 'go') resolve(scoreError('miss'))
+  }
+  const onTargetDown = (e: RPointerEvent) => {
+    e.stopPropagation()
+    e.preventDefault()
+    if (phaseRef.current !== 'go' || lockedRef.current) return
+    const rect = arenaRef.current?.getBoundingClientRect()
+    hitNow(rect ? e.clientX - rect.left : undefined, rect ? e.clientY - rect.top : undefined)
+  }
+
+  // teclado: Espacio/Enter = tocar el objetivo; Esc = salir
+  const keyRef = useRef<(e: KeyboardEvent) => void>(() => {})
+  keyRef.current = (e: KeyboardEvent) => {
+    if (e.code === 'Escape') return onExit()
+    if (e.code !== 'Space' && e.code !== 'Enter') return
+    e.preventDefault()
+    if (e.repeat || lockedRef.current) return
+    if (phaseRef.current === 'waiting') resolve(scoreError('false'))
+    else if (phaseRef.current === 'go') hitNow()
+  }
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => keyRef.current(e)
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [])
+
+  const mult = multiplier(Math.max(combo, 1))
+  const status: Record<Phase, string> = {
+    countdown: 'Prepárate',
+    waiting: 'ESPERA…',
+    go: '¡YA!',
+    hit: last?.ms ? `${last.ms} ms` : '',
+    false: 'SALIDA FALSA',
+    miss: 'FALLASTE',
+    slow: 'MUY LENTO',
+    done: mode === 'speed' ? '¡TIEMPO!' : 'FIN',
+  }
+  const done = resultsRef.current
 
   return (
-    <main className="screen game">
-      <header className="game-head">
+    <main className={`screen game mode-${mode}`}>
+      <header className="hud">
         <button className="btn btn-small btn-ghost" onClick={onExit} aria-label="Salir al inicio">
-          ✕ Salir
+          ✕
         </button>
-        <span className="round-label" aria-live="polite">
-          Ronda {Math.min(round + 1, TOTAL_ROUNDS)} de {TOTAL_ROUNDS}
-        </span>
+        <div className="hud-mid">
+          <span className="hud-mode">{MODES[mode].name}</span>
+          <span className="hud-round" aria-live="polite">
+            {mode === 'classic' && `Ronda ${Math.min(round + 1, CLASSIC_ROUNDS)} de ${CLASSIC_ROUNDS}`}
+            {mode === 'speed' && `${(timeLeft / 1000).toFixed(1)} s`}
+            {mode === 'survival' && `Ronda ${round + 1}`}
+          </span>
+        </div>
+        <div className="hud-score" aria-label={`Puntuación ${score}`}>
+          <span className="score-num">{score.toLocaleString('es-CL')}</span>
+          <span className="score-label">pts</span>
+        </div>
       </header>
-      <ol className="progress" aria-label="Progreso de rondas">
-        {Array.from({ length: TOTAL_ROUNDS }).map((_, i) => {
-          const r = done[i]
-          const cls = r ? (r.ms === null ? 'bad' : 'ok') : i === round ? 'cur' : ''
-          return (
-            <li key={i} className={cls}>
-              <span className="sr-only">
-                Ronda {i + 1}: {r ? (r.ms === null ? 'salida falsa' : `${r.ms} ms`) : 'pendiente'}
-              </span>
-              <span aria-hidden="true">{r ? (r.ms === null ? '✕' : r.ms) : ''}</span>
-            </li>
-          )
-        })}
-      </ol>
-      <button
-        className={`tap-zone phase-${phase}`}
+
+      <div className="hud-row">
+        {mode === 'classic' && (
+          <ol className="progress" aria-label="Progreso de rondas">
+            {Array.from({ length: CLASSIC_ROUNDS }).map((_, i) => {
+              const r = done[i]
+              const cls = r ? (r.kind === 'hit' ? 'ok' : 'bad') : i === round ? 'cur' : ''
+              return (
+                <li key={i} className={cls}>
+                  <span className="sr-only">Ronda {i + 1}: {r ? (r.kind === 'hit' ? `${r.ms} ms` : 'error') : 'pendiente'}</span>
+                  <span aria-hidden="true">{r ? (r.kind === 'hit' ? r.ms : '✕') : ''}</span>
+                </li>
+              )
+            })}
+          </ol>
+        )}
+        {mode === 'speed' && (
+          <div className="timebar" aria-hidden="true">
+            <span style={{ transform: `scaleX(${timeLeft / (SPEED_SECONDS * 1000)})` }} />
+          </div>
+        )}
+        {mode === 'survival' && (
+          <div className="lives" aria-label={`${lives} vidas`}>
+            {Array.from({ length: SURVIVAL_LIVES }).map((_, i) => (
+              <span key={i} className={i < lives ? 'life on' : 'life'} aria-hidden="true">♥</span>
+            ))}
+          </div>
+        )}
+        <div className={`combo ${combo >= 2 ? 'active' : ''}`} key={combo} aria-live="polite">
+          {combo >= 2 ? (
+            <>
+              COMBO <strong>{combo}</strong> · <span className="mult">{mult}×</span>
+            </>
+          ) : (
+            <span className="muted">Combo —</span>
+          )}
+        </div>
+      </div>
+
+      <div
+        ref={arenaRef}
+        className={`arena phase-${phase}`}
         onPointerDown={(e) => {
           e.preventDefault()
-          handleTap()
+          onArenaDown()
         }}
-        onKeyDown={(e) => {
-          // el listener global ya maneja Espacio/Enter
-          if (e.code === 'Space' || e.code === 'Enter') e.preventDefault()
-        }}
-        aria-label="Zona de reacción"
+        role="application"
+        aria-label="Zona de reacción. Pulsa Espacio cuando aparezca ¡YA!"
       >
-        <span className="tap-big" role="status" aria-live="assertive">
-          {label[phase].big}
-        </span>
-        <span className="tap-small">{label[phase].small}</span>
-      </button>
-      <p className="muted hint">También puedes usar la barra espaciadora.</p>
+        {phase === 'countdown' ? (
+          <span className="countdown" key={count} aria-live="assertive">{count}</span>
+        ) : (
+          <div className="arena-msg" key={`${phase}-${done.length}`}>
+            <span className="arena-big" role="status" aria-live="assertive">{status[phase]}</span>
+            {last && phase !== 'waiting' && phase !== 'go' && phase !== 'done' && (
+              <span className={`float-pts ${last.points >= 0 ? 'pos' : 'neg'}`}>
+                {last.points >= 0 ? '+' : ''}
+                {last.points}
+                {last.bonus && <em> {last.bonus}</em>}
+              </span>
+            )}
+            {phase === 'waiting' && <span className="arena-small">No toques todavía</span>}
+          </div>
+        )}
+        {phase === 'go' && target && (
+          <button
+            className="target"
+            style={{ left: target.x, top: target.y, width: target.size, height: target.size }}
+            onPointerDown={onTargetDown}
+            tabIndex={-1}
+            aria-label="Objetivo"
+          >
+            <span className="target-core" />
+          </button>
+        )}
+        {bursts.map((b) => (
+          <div key={b.id} className={`burst ${b.hue}`} style={{ left: b.x, top: b.y }} aria-hidden="true">
+            {Array.from({ length: 12 }).map((_, i) => (
+              <i key={i} style={{ ['--a' as string]: `${i * 30}deg` }} />
+            ))}
+          </div>
+        ))}
+      </div>
+      <p className="muted hint">Toca el objetivo cuando aparezca · Teclado: Espacio · Esc para salir</p>
     </main>
   )
 }
 
 /* ---------------- Resultado ---------------- */
 
+function Confetti() {
+  const colors = ['#00f0ff', '#c6ff3d', '#ff3dd2', '#ffb02e']
+  return (
+    <div className="confetti" aria-hidden="true">
+      {Array.from({ length: 36 }).map((_, i) => (
+        <i
+          key={i}
+          style={{
+            left: `${(i * 97) % 100}%`,
+            background: colors[i % colors.length],
+            animationDelay: `${(i % 9) * 0.07}s`,
+            ['--x' as string]: `${((i * 53) % 120) - 60}px`,
+          }}
+        />
+      ))}
+    </div>
+  )
+}
+
 function Result({
+  mode,
   results,
   onReplay,
   onBoard,
   onHome,
 }: {
+  mode: Mode
   results: RoundResult[]
   onReplay: () => void
   onBoard: () => void
   onHome: () => void
 }) {
-  const valid = results.filter((r) => r.ms !== null).map((r) => r.ms as number)
-  const falses = results.length - valid.length
-  const avg = valid.length ? Math.round(valid.reduce((a, b) => a + b, 0) / valid.length) : null
-  const best = valid.length ? Math.min(...valid) : null
-
-  const [prevBest] = useState(() => readNum(LS_BEST))
-  const isRecord = avg !== null && (prevBest === null || avg < prevBest)
+  const s = summarize(results)
+  const [prev] = useState(() => readPB(mode))
+  const isRecord = isBetter(mode, s, prev)
   useEffect(() => {
-    if (isRecord && avg !== null) localStorage.setItem(LS_BEST, String(avg))
-  }, [isRecord, avg])
+    if (isRecord) {
+      writePB(mode, s)
+      sfx.win()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const [alias, setAlias] = useState(() => localStorage.getItem(LS_ALIAS) ?? '')
   const [aliasErr, setAliasErr] = useState<string | null>(null)
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [errMsg, setErrMsg] = useState('')
+  const canSave = isOnline && s.avg !== null && s.best !== null && s.hits > 0
+  const savingRef = useRef(false)
 
-  const canSave = isOnline && avg !== null && best !== null
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault()
-    if (!canSave || status === 'saving' || status === 'saved') return
-    const err = validateAlias(alias)
-    setAliasErr(err)
-    if (err) return
+  const doSave = async (name: string) => {
+    if (!canSave || savingRef.current) return
+    savingRef.current = true
     setStatus('saving')
     try {
-      await saveRun(alias, avg!, best!, valid.length)
-      localStorage.setItem(LS_ALIAS, alias.trim())
+      await saveRun(name, {
+        mode,
+        avg: s.avg!,
+        best: s.best!,
+        hits: mode === 'classic' ? Math.min(s.hits, CLASSIC_ROUNDS) : s.hits,
+        score: s.score,
+        maxCombo: s.maxCombo,
+        errors: s.errors,
+      })
+      localStorage.setItem(LS_ALIAS, name.trim())
       setStatus('saved')
     } catch (ex) {
+      savingRef.current = false
       setErrMsg(ex instanceof Error ? ex.message : String(ex))
       setStatus('error')
     }
   }
 
+  // guardado automático si ya hay alias
+  useEffect(() => {
+    const a = localStorage.getItem(LS_ALIAS)
+    if (a && !validateAlias(a)) void doSave(a)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    const err = validateAlias(alias)
+    setAliasErr(err)
+    if (!err) void doSave(alias)
+  }
+
+  const hitTimes = results.map((r) => r.ms)
+  const maxMs = Math.max(400, ...hitTimes.map((m) => m ?? 0))
+
   let rating = ''
-  if (avg !== null) {
-    if (avg < 220) rating = 'Nivel élite. ¿Puedes repetirlo?'
-    else if (avg < 280) rating = 'Muy rápido. Estás cerca de la cima.'
-    else if (avg < 360) rating = 'Buen ritmo. Un poco más de foco y bajas de 280.'
-    else rating = 'Calentando motores. La siguiente será mejor.'
+  if (s.avg !== null) {
+    if (s.avg < 220) rating = 'Nivel élite. ¿Puedes repetirlo?'
+    else if (s.avg < 280) rating = 'Muy rápido. Estás cerca de la cima.'
+    else if (s.avg < 360) rating = 'Buen ritmo. Un poco más de foco y bajas de 280.'
+    else rating = 'Calentando motores. La revancha será mejor.'
   }
 
   return (
     <main className="screen result">
-      <h2 className="section-title">Resultado</h2>
-      {avg === null ? (
-        <div className="card">
-          <p className="big-stat bad-text">5 salidas falsas</p>
-          <p>Espera a que aparezca <strong>¡YA!</strong> antes de tocar. ¡Inténtalo otra vez!</p>
+      {isRecord && <Confetti />}
+      <p className="eyebrow">{MODES[mode].name}</p>
+      <h2 className="section-title">{s.hits === 0 ? 'Sin aciertos' : isRecord ? '¡Nuevo récord!' : 'Resultado'}</h2>
+
+      <div className="card score-card">
+        <span className="stat-label">Puntuación</span>
+        <span className="big-score">{s.score.toLocaleString('es-CL')}</span>
+        {isRecord && prev && (
+          <span className="badge">
+            Antes: {mode === 'classic' ? `${prev.avg} ms` : `${prev.score.toLocaleString('es-CL')} pts`}
+          </span>
+        )}
+        {!isRecord && prev && (
+          <span className="muted small">
+            Récord personal: {mode === 'classic' ? `${prev.avg} ms promedio` : `${prev.score.toLocaleString('es-CL')} pts`}
+          </span>
+        )}
+      </div>
+
+      <div className="stats">
+        <Stat label="Promedio" value={s.avg ? `${s.avg}` : '—'} unit="ms" cls="cyan" />
+        <Stat label="Mejor" value={s.best ? `${s.best}` : '—'} unit="ms" cls="lime" />
+        <Stat label="Precisión" value={`${s.accuracy}`} unit="%" />
+        <Stat label="Combo máx." value={`${s.maxCombo}`} unit="×" cls="magenta" />
+        <Stat label="Aciertos" value={`${s.hits}`} />
+        <Stat label="Errores" value={`${s.errors}`} cls={s.errors ? 'bad-text' : ''} />
+      </div>
+      {rating && <p className="rating">{rating}</p>}
+
+      {results.length > 0 && (
+        <div className="chart" aria-label="Tiempos por ronda">
+          {results.slice(0, 40).map((r, i) => (
+            <span
+              key={i}
+              className={r.kind === 'hit' ? (r.bonus ? 'bar bonus' : 'bar') : 'bar err'}
+              style={{ height: r.ms ? `${Math.max(8, (r.ms / maxMs) * 100)}%` : '100%' }}
+              title={r.kind === 'hit' ? `${r.ms} ms` : r.kind}
+            />
+          ))}
         </div>
-      ) : (
-        <>
-          {isRecord && (
-            <p className="badge" role="status">
-              {prevBest === null ? '¡Primer récord personal!' : `¡Nuevo récord! Antes: ${prevBest} ms`}
-            </p>
-          )}
-          <div className="stats">
-            <div className="card stat">
-              <span className="stat-label">Promedio</span>
-              <span className="big-stat cyan">{avg}<small> ms</small></span>
-            </div>
-            <div className="card stat">
-              <span className="stat-label">Mejor reacción</span>
-              <span className="big-stat lime">{best}<small> ms</small></span>
-            </div>
-          </div>
-          <p className="muted">
-            {valid.length} de {TOTAL_ROUNDS} rondas válidas
-            {falses > 0 && ` · ${falses} salida${falses > 1 ? 's' : ''} falsa${falses > 1 ? 's' : ''}`}
-            {!isRecord && prevBest !== null && ` · Récord personal: ${prevBest} ms`}
-          </p>
-          <p className="rating">{rating}</p>
-        </>
       )}
 
-      <ol className="round-list">
-        {results.map((r, i) => (
-          <li key={i} className={r.ms === null ? 'bad-text' : ''}>
-            <span>Ronda {i + 1}</span>
-            <span>{r.ms === null ? 'Salida falsa' : `${r.ms} ms`}</span>
-          </li>
-        ))}
-      </ol>
-
       <button className="btn btn-primary btn-xl" onClick={onReplay} autoFocus>
-        {isRecord ? 'Jugar otra vez' : '¡Supera tu récord!'}
+        ⚡ Revancha
       </button>
 
-      {avg !== null && (
+      {s.hits > 0 && (
         <form className="card save" onSubmit={submit}>
           {isOnline ? (
             <>
-              <label htmlFor="alias">Alias público para la tabla</label>
+              <label htmlFor="alias">Alias público para el ranking</label>
               <div className="row">
                 <input
                   id="alias"
@@ -387,39 +703,54 @@ function Result({
                   (status === 'error'
                     ? `No se pudo guardar: ${errMsg}`
                     : status === 'saved'
-                      ? 'Resultado guardado en la tabla global.'
+                      ? `Guardado en el ranking ${MODES[mode].name} como ${alias.trim()}.`
                       : '2–16 caracteres. Sin correo ni datos personales.')}
               </p>
             </>
           ) : (
-            <p className="muted small">
-              La tabla global no está conectada en esta versión: tu resultado no se guarda en el servidor.
-            </p>
+            <p className="muted small">El ranking global no está conectado en esta versión.</p>
           )}
         </form>
       )}
 
       <div className="row center">
-        <button className="btn btn-ghost" onClick={onBoard}>Tabla de posiciones</button>
-        <button className="btn btn-ghost" onClick={onHome}>Inicio</button>
+        <button className="btn btn-ghost" onClick={onBoard}>🏆 Ranking</button>
+        <button className="btn btn-ghost" onClick={onHome}>Cambiar modo</button>
       </div>
     </main>
   )
 }
 
-/* ---------------- Tabla ---------------- */
+function Stat({ label, value, unit, cls = '' }: { label: string; value: string; unit?: string; cls?: string }) {
+  return (
+    <div className="card stat">
+      <span className="stat-label">{label}</span>
+      <span className={`stat-val ${cls}`}>
+        {value}
+        {unit && <small> {unit}</small>}
+      </span>
+    </div>
+  )
+}
 
-function Board({ onPlay, onHome }: { onPlay: () => void; onHome: () => void }) {
+/* ---------------- Ranking ---------------- */
+
+function Board({ initialMode, onPlay, onHome }: { initialMode: Mode; onPlay: (m: Mode) => void; onHome: () => void }) {
+  const [mode, setMode] = useState<Mode>(initialMode)
   const [rows, setRows] = useState<LeaderRow[]>([])
   const [loading, setLoading] = useState(isOnline)
   const [error, setError] = useState<string | null>(null)
-  const myAlias = localStorage.getItem(LS_ALIAS)
+  const [me, setMe] = useState<string | null>(null)
+  const [live, setLive] = useState(false)
+  const modeRef = useRef(mode)
+  modeRef.current = mode
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (m: Mode) => {
     if (!isOnline) return
     setLoading(true)
     try {
-      setRows(await fetchLeaderboard(20))
+      const data = await fetchLeaderboard(m, 25)
+      if (modeRef.current === m) setRows(data)
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -429,39 +760,66 @@ function Board({ onPlay, onHome }: { onPlay: () => void; onHome: () => void }) {
   }, [])
 
   useEffect(() => {
-    load()
-    return subscribeRuns(() => load())
+    void load(mode)
+  }, [mode, load])
+
+  useEffect(() => {
+    void currentUserId().then(setMe)
+    const off = subscribeRuns(() => {
+      setLive(true)
+      void load(modeRef.current)
+    })
+    return off
   }, [load])
 
   return (
     <main className="screen board">
-      <h2 className="section-title">Tabla de posiciones</h2>
-      <p className="muted small">Mejores promedios (menor es mejor) · se actualiza en vivo</p>
-      {!isOnline && (
-        <div className="card">
-          <p>La tabla global aún no está conectada a Supabase en esta versión. Puedes jugar igual; tu récord personal se guarda en este dispositivo.</p>
-        </div>
-      )}
+      <h2 className="section-title">Rankings</h2>
+      <div className="tabs" role="tablist" aria-label="Modo">
+        {MODE_LIST.map((m) => (
+          <button key={m} role="tab" aria-selected={mode === m} className={`tab ${mode === m ? 'sel' : ''}`} onClick={() => setMode(m)}>
+            {MODES[m].name}
+          </button>
+        ))}
+      </div>
+      <p className="muted small center-text">
+        {mode === 'classic' ? 'Menor promedio gana' : 'Mayor puntuación gana'} · mejor partida por jugador
+        {live && <span className="live-dot"> EN VIVO</span>}
+      </p>
+      {!isOnline && <div className="card"><p>El ranking global no está conectado en esta versión.</p></div>}
       {error && <p className="bad-text small" role="alert">Error al cargar: {error}</p>}
       {isOnline && !loading && !error && rows.length === 0 && (
-        <div className="card"><p>Todavía no hay partidas. ¡Sé la primera persona en la tabla!</p></div>
+        <div className="card"><p>Todavía no hay partidas en {MODES[mode].name}. ¡Sé la primera persona en el ranking!</p></div>
       )}
       {rows.length > 0 && (
         <ol className="leaderboard">
           {rows.map((r, i) => (
-            <li key={r.id} className={r.alias === myAlias ? 'me' : ''}>
+            <li key={r.id} className={r.player_id && r.player_id === me ? 'me' : ''}>
               <span className={`pos pos-${i + 1}`}>{i + 1}</span>
-              <span className="alias">{r.alias}</span>
-              <span className="avg">{r.avg_ms}<small> ms</small></span>
-              <span className="sub">mejor {r.best_ms} · {r.rounds_completed}/5</span>
+              <span className="alias">
+                {r.alias}
+                {r.player_id && r.player_id === me && <em className="you"> tú</em>}
+              </span>
+              <span className="avg">
+                {mode === 'classic' ? (
+                  <>{r.avg_ms}<small> ms</small></>
+                ) : (
+                  <>{(r.score ?? 0).toLocaleString('es-CL')}<small> pts</small></>
+                )}
+              </span>
+              <span className="sub">
+                {mode === 'classic'
+                  ? `mejor ${r.best_ms} ms · ${r.rounds_completed}/5 válidas`
+                  : `prom. ${r.avg_ms} ms · ${r.rounds_completed} aciertos · combo ${r.max_combo ?? 0}`}
+              </span>
             </li>
           ))}
         </ol>
       )}
       {loading && <p className="muted small" role="status">Cargando…</p>}
       <div className="row center">
-        <button className="btn btn-secondary" onClick={load} disabled={!isOnline || loading}>Actualizar</button>
-        <button className="btn btn-primary" onClick={onPlay}>Jugar</button>
+        <button className="btn btn-secondary" onClick={() => load(mode)} disabled={!isOnline || loading}>Actualizar</button>
+        <button className="btn btn-primary" onClick={() => onPlay(mode)}>Jugar {MODES[mode].name}</button>
         <button className="btn btn-ghost" onClick={onHome}>Inicio</button>
       </div>
     </main>

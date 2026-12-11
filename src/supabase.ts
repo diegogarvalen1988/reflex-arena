@@ -10,7 +10,12 @@ export const isOnline = supabase !== null
 
 export type LeaderRow = {
   id: string
+  player_id?: string
   alias: string
+  mode?: string
+  score?: number
+  max_combo?: number
+  errors?: number
   avg_ms: number
   best_ms: number
   rounds_completed: number
@@ -36,7 +41,23 @@ async function ensureSession(): Promise<string> {
   return signed.user.id
 }
 
-export async function saveRun(alias: string, avg: number, best: number, rounds: number) {
+export type RunInput = {
+  mode: 'classic' | 'speed' | 'survival'
+  avg: number
+  best: number
+  hits: number
+  score: number
+  maxCombo: number
+  errors: number
+}
+
+export async function currentUserId(): Promise<string | null> {
+  if (!supabase) return null
+  const { data } = await supabase.auth.getSession()
+  return data.session?.user.id ?? null
+}
+
+export async function saveRun(alias: string, run: RunInput) {
   if (!supabase) throw new Error('Supabase no configurado')
   const uid = await ensureSession()
   const { error: pErr } = await supabase
@@ -45,21 +66,25 @@ export async function saveRun(alias: string, avg: number, best: number, rounds: 
   if (pErr) throw new Error(pErr.message)
   const { error } = await supabase.from('runs').insert({
     player_id: uid,
-    avg_ms: Math.round(avg),
-    best_ms: Math.round(best),
-    rounds_completed: rounds,
+    mode: run.mode,
+    avg_ms: Math.round(run.avg),
+    best_ms: Math.round(run.best),
+    rounds_completed: run.hits,
+    score: Math.round(run.score),
+    max_combo: run.maxCombo,
+    errors: run.errors,
   })
   if (error) throw new Error(error.message)
 }
 
-export async function fetchLeaderboard(limit = 20): Promise<LeaderRow[]> {
+export async function fetchLeaderboard(mode: RunInput['mode'], limit = 20): Promise<LeaderRow[]> {
   if (!supabase) return []
-  const { data, error } = await supabase
-    .from('leaderboard')
-    .select('id, alias, avg_ms, best_ms, rounds_completed, created_at')
-    .order('avg_ms', { ascending: true })
-    .order('created_at', { ascending: true })
-    .limit(limit)
+  let q = supabase
+    .from('leaderboard_modes')
+    .select('id, player_id, alias, mode, avg_ms, best_ms, rounds_completed, score, max_combo, errors, created_at')
+    .eq('mode', mode)
+  q = mode === 'classic' ? q.order('avg_ms', { ascending: true }) : q.order('score', { ascending: false })
+  const { data, error } = await q.order('created_at', { ascending: true }).limit(limit)
   if (error) throw new Error(error.message)
   return (data ?? []) as LeaderRow[]
 }
