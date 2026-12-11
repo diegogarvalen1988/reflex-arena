@@ -190,6 +190,25 @@ function Toggles() {
 
 /* ---------------- Inicio ---------------- */
 
+const LS_HOWTO = 'reflex-arena:howto-seen'
+
+function HowTo({ onClose }: { onClose: () => void }) {
+  return (
+    <section className="card howto" aria-label="Cómo jugar">
+      <div className="howto-head">
+        <span className="eyebrow">Cómo jugar · 10 segundos</span>
+        <button className="btn btn-small btn-ghost" onClick={onClose}>Entendido</button>
+      </div>
+      <ol>
+        <li><span className="step s1">1</span><span><strong>ESPERA…</strong> en ámbar: no toques todavía.</span></li>
+        <li><span className="step s2">2</span><span>Aparece <strong>¡YA!</strong> y un objetivo lima: tócalo lo antes posible.</span></li>
+        <li><span className="step s3">3</span><span>Tocar antes o fuera del objetivo resta puntos y rompe tu combo.</span></li>
+        <li><span className="step s4">4</span><span>Encadena aciertos: el combo multiplica hasta <strong>4×</strong>.</span></li>
+      </ol>
+    </section>
+  )
+}
+
 function challengeTarget(c: Challenge) {
   return c.mode === 'classic' ? `${c.avg_ms} ms de promedio` : `${c.score.toLocaleString('es-CL')} pts`
 }
@@ -211,7 +230,17 @@ function Home({
 }) {
   const [sel, setSel] = useState<Mode>(mode === 'daily' ? 'classic' : mode)
   useEffect(() => setSel(mode === 'daily' ? 'classic' : mode), [mode])
+  const playRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    window.scrollTo(0, 0)
+    playRef.current?.focus({ preventScroll: true })
+  }, [])
   const [showAch, setShowAch] = useState(false)
+  const [howto, setHowto] = useState(() => !localStorage.getItem(LS_HOWTO))
+  const closeHowto = () => {
+    localStorage.setItem(LS_HOWTO, '1')
+    setHowto(false)
+  }
   const have = unlocked()
   const bestTier = tierFor(readPB('classic')?.avg ?? null)
   const [myPos, setMyPos] = useState<{ position: number; total: number } | null>(null)
@@ -235,6 +264,7 @@ function Home({
       <p className="tagline">
         Espera <strong>¡YA!</strong>, toca el objetivo y encadena combos. Si te adelantas, pierdes.
       </p>
+      {howto && <HowTo onClose={closeHowto} />}
       {challenge && (
         <div className="card challenge-banner" role="status">
           <span className="eyebrow">Desafío</span>
@@ -287,7 +317,7 @@ function Home({
           </button>
         ))}
       </div>
-      <button className="btn btn-primary btn-xl" onClick={() => onPlay(sel)} autoFocus>
+      <button ref={playRef} className="btn btn-primary btn-xl" onClick={() => onPlay(sel)}>
         Jugar {MODES[sel].name}
       </button>
       <p className="muted small">
@@ -301,6 +331,11 @@ function Home({
         <button className="btn btn-ghost" onClick={onBoard}>
           🏆 Rankings
         </button>
+        {!howto && (
+          <button className="btn btn-ghost" onClick={() => setHowto(true)}>
+            ❔ Cómo jugar
+          </button>
+        )}
         <button className="btn btn-ghost" onClick={() => setShowAch((v) => !v)} aria-expanded={showAch}>
           🏅 Logros {have.size}/{ACHIEVEMENTS.length}
         </button>
@@ -717,6 +752,11 @@ function Result({
   const [errMsg, setErrMsg] = useState('')
   const canSave = isOnline && s.avg !== null && s.best !== null && s.hits > 0
   const savingRef = useRef(false)
+  const replayRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    window.scrollTo(0, 0)
+    replayRef.current?.focus({ preventScroll: true })
+  }, [])
   const [runId, setRunId] = useState<number | null>(null)
   const [dailyPos, setDailyPos] = useState<{ position: number; total: number } | null>(null)
   useEffect(() => {
@@ -911,7 +951,7 @@ function Result({
         </div>
       )}
 
-      <button className="btn btn-primary btn-xl" onClick={onReplay} autoFocus>
+      <button ref={replayRef} className="btn btn-primary btn-xl" onClick={onReplay}>
         ⚡ Revancha
       </button>
 
