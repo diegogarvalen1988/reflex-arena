@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent as RPointerEvent } from 'react'
 import {
   currentUserId,
+  fetchChallenge,
   fetchLeaderboard,
+  type Challenge,
   isOnline,
   saveRun,
   subscribeRuns,
@@ -28,6 +30,7 @@ import {
   type Summary,
 } from './engine'
 import { canVibrate, prefs, setHaptic, setSound, sfx, unlockAudio } from './feedback'
+import { challengeUrl, copyText, renderCard, shareLink } from './share'
 
 type Screen = 'home' | 'game' | 'result' | 'board'
 type Phase = 'countdown' | 'waiting' | 'go' | Outcome | 'done'
@@ -60,6 +63,24 @@ export default function App() {
   const [mode, setMode] = useState<Mode>('classic')
   const [results, setResults] = useState<RoundResult[]>([])
   const [gameKey, setGameKey] = useState(0)
+  const [challenge, setChallenge] = useState<Challenge | null>(null)
+
+  // ?c=<id> → desafío basado en una partida guardada en Supabase
+  useEffect(() => {
+    const id = Number(new URLSearchParams(location.search).get('c'))
+    if (!id) return
+    void fetchChallenge(id).then((c) => {
+      if (c) {
+        setChallenge(c)
+        setMode(c.mode)
+      }
+    })
+  }, [])
+
+  const dropChallenge = () => {
+    setChallenge(null)
+    history.replaceState(null, '', location.pathname)
+  }
 
   const startGame = (m: Mode = mode) => {
     unlockAudio() // dentro del gesto del usuario
@@ -74,7 +95,9 @@ export default function App() {
       <div className="grid-bg" aria-hidden="true" />
       <div className="glow glow-a" aria-hidden="true" />
       <div className="glow glow-b" aria-hidden="true" />
-      {screen === 'home' && <Home mode={mode} onPlay={startGame} onBoard={() => setScreen('board')} />}
+      {screen === 'home' && (
+        <Home mode={mode} challenge={challenge} onDropChallenge={dropChallenge} onPlay={startGame} onBoard={() => setScreen('board')} />
+      )}
       {screen === 'game' && (
         <Game
           key={gameKey}
@@ -90,6 +113,7 @@ export default function App() {
         <Result
           mode={mode}
           results={results}
+          challenge={challenge && challenge.mode === mode ? challenge : null}
           onReplay={() => startGame(mode)}
           onBoard={() => setScreen('board')}
           onHome={() => setScreen('home')}
@@ -138,8 +162,25 @@ function Toggles() {
 
 /* ---------------- Inicio ---------------- */
 
-function Home({ mode, onPlay, onBoard }: { mode: Mode; onPlay: (m: Mode) => void; onBoard: () => void }) {
+function challengeTarget(c: Challenge) {
+  return c.mode === 'classic' ? `${c.avg_ms} ms de promedio` : `${c.score.toLocaleString('es-CL')} pts`
+}
+
+function Home({
+  mode,
+  challenge,
+  onDropChallenge,
+  onPlay,
+  onBoard,
+}: {
+  mode: Mode
+  challenge: Challenge | null
+  onDropChallenge: () => void
+  onPlay: (m: Mode) => void
+  onBoard: () => void
+}) {
   const [sel, setSel] = useState<Mode>(mode)
+  useEffect(() => setSel(mode), [mode])
   const alias = localStorage.getItem(LS_ALIAS)
   const pb = readPB(sel)
   return (
@@ -156,6 +197,23 @@ function Home({ mode, onPlay, onBoard }: { mode: Mode; onPlay: (m: Mode) => void
       <p className="tagline">
         Espera <strong>¡YA!</strong>, toca el objetivo y encadena combos. Si te adelantas, pierdes.
       </p>
+      {challenge && (
+        <div className="card challenge-banner" role="status">
+          <span className="eyebrow">Desafío</span>
+          <p>
+            <strong className="magenta">{challenge.alias}</strong> te desafía en <strong>{MODES[challenge.mode].name}</strong>:
+            supera <strong className="lime">{challengeTarget(challenge)}</strong>
+          </p>
+          <div className="row center">
+            <button className="btn btn-primary" onClick={() => onPlay(challenge.mode)}>
+              Aceptar desafío
+            </button>
+            <button className="btn btn-ghost btn-small" onClick={onDropChallenge}>
+              Ignorar
+            </button>
+          </div>
+        </div>
+      )}
       <div className="modes" role="radiogroup" aria-label="Modo de juego">
         {MODE_LIST.map((m) => (
           <button
@@ -550,12 +608,14 @@ function Confetti() {
 function Result({
   mode,
   results,
+  challenge,
   onReplay,
   onBoard,
   onHome,
 }: {
   mode: Mode
   results: RoundResult[]
+  challenge: Challenge | null
   onReplay: () => void
   onBoard: () => void
   onHome: () => void
@@ -577,13 +637,55 @@ function Result({
   const [errMsg, setErrMsg] = useState('')
   const canSave = isOnline && s.avg !== null && s.best !== null && s.hits > 0
   const savingRef = useRef(false)
+  const [runId, setRunId] = useState<number | null>(null)
+  const [shareMsg, setShareMsg] = useState('')
+  const won =
+    challenge && s.hits > 0
+      ? mode === 'classic'
+        ? s.avg !== null && s.avg < challenge.avg_ms
+        : s.score > challenge.score
+      : false
+
+  const shareCard = async (withChallenge: boolean) => {
+    const name = localStorage.getItem(LS_ALIAS)
+    const url = withChallenge && runId ? challengeUrl(runId) : location.origin
+    const blob = await renderCard({
+      mode: MODES[mode].name,
+      score: s.score,
+      avg: s.avg,
+      best: s.best,
+      maxCombo: s.maxCombo,
+      accuracy: s.accuracy,
+      alias: withChallenge ? name : null,
+      headline: mode === 'classic' && s.avg ? `${s.avg} ms de promedio` : `${s.hits} aciertos`,
+    })
+    const file = blob ? new File([blob], 'reflex-arena.png', { type: 'image/png' }) : undefined
+    const text = withChallenge
+      ? `⚡ Te desafío en Reflex Arena (${MODES[mode].name}): ${mode === 'classic' ? `${s.avg} ms de promedio` : `${s.score.toLocaleString('es-CL')} pts`}. ¿Me superas?`
+      : `⚡ Hice ${s.score.toLocaleString('es-CL')} pts en Reflex Arena (${MODES[mode].name}).`
+    const r = await shareLink('Reflex Arena', text, url, file)
+    setShareMsg(r === 'copied' ? 'Enlace copiado al portapapeles.' : r === 'shared' ? '¡Compartido!' : r === 'failed' ? 'No se pudo compartir.' : '')
+  }
+
+  const downloadCard = async () => {
+    const blob = await renderCard({
+      mode: MODES[mode].name, score: s.score, avg: s.avg, best: s.best, maxCombo: s.maxCombo, accuracy: s.accuracy,
+      alias: localStorage.getItem(LS_ALIAS), headline: mode === 'classic' && s.avg ? `${s.avg} ms de promedio` : `${s.hits} aciertos`,
+    })
+    if (!blob) return
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = 'reflex-arena.png'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+  }
 
   const doSave = async (name: string) => {
     if (!canSave || savingRef.current) return
     savingRef.current = true
     setStatus('saving')
     try {
-      await saveRun(name, {
+      const id = await saveRun(name, {
         mode,
         avg: s.avg!,
         best: s.best!,
@@ -593,6 +695,7 @@ function Result({
         errors: s.errors,
       })
       localStorage.setItem(LS_ALIAS, name.trim())
+      setRunId(id)
       setStatus('saved')
     } catch (ex) {
       savingRef.current = false
@@ -631,6 +734,16 @@ function Result({
       {isRecord && <Confetti />}
       <p className="eyebrow">{MODES[mode].name}</p>
       <h2 className="section-title">{s.hits === 0 ? 'Sin aciertos' : isRecord ? '¡Nuevo récord!' : 'Resultado'}</h2>
+
+      {challenge && (
+        <div className={`card challenge-result ${won ? 'win' : 'lose'}`} role="status">
+          {won ? (
+            <p>🏆 <strong>¡Ganaste el desafío!</strong> Superaste a {challenge.alias} ({challengeTarget(challenge)}).</p>
+          ) : (
+            <p>😤 <strong>{challenge.alias} sigue arriba</strong> con {challengeTarget(challenge)}. ¡Revancha!</p>
+          )}
+        </div>
+      )}
 
       <div className="card score-card">
         <span className="stat-label">Puntuación</span>
@@ -711,6 +824,34 @@ function Result({
             <p className="muted small">El ranking global no está conectado en esta versión.</p>
           )}
         </form>
+      )}
+
+      {s.hits > 0 && (
+        <div className="card share">
+          <span className="stat-label">Compartir</span>
+          <div className="row center">
+            <button className="btn btn-secondary" onClick={() => void shareCard(true)} disabled={!runId}>
+              ⚔️ Desafiar a un amigo
+            </button>
+            <button className="btn btn-ghost" onClick={() => void shareCard(false)}>
+              📤 Compartir
+            </button>
+            <button className="btn btn-ghost" onClick={() => void downloadCard()}>
+              🖼️ Tarjeta
+            </button>
+          </div>
+          {runId ? (
+            <button
+              className="linklike small"
+              onClick={async () => setShareMsg((await copyText(challengeUrl(runId))) ? 'Enlace de desafío copiado.' : 'No se pudo copiar.')}
+            >
+              Copiar enlace del desafío
+            </button>
+          ) : (
+            <p className="muted small">Guarda tu resultado con un alias para crear un enlace de desafío.</p>
+          )}
+          {shareMsg && <p className="small lime" role="status">{shareMsg}</p>}
+        </div>
       )}
 
       <div className="row center">

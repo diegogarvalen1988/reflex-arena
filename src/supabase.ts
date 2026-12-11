@@ -57,14 +57,14 @@ export async function currentUserId(): Promise<string | null> {
   return data.session?.user.id ?? null
 }
 
-export async function saveRun(alias: string, run: RunInput) {
+export async function saveRun(alias: string, run: RunInput): Promise<number> {
   if (!supabase) throw new Error('Supabase no configurado')
   const uid = await ensureSession()
   const { error: pErr } = await supabase
     .from('players')
     .upsert({ id: uid, alias: alias.trim() }, { onConflict: 'id' })
   if (pErr) throw new Error(pErr.message)
-  const { error } = await supabase.from('runs').insert({
+  const { data, error } = await supabase.from('runs').insert({
     player_id: uid,
     mode: run.mode,
     avg_ms: Math.round(run.avg),
@@ -73,8 +73,31 @@ export async function saveRun(alias: string, run: RunInput) {
     score: Math.round(run.score),
     max_combo: run.maxCombo,
     errors: run.errors,
-  })
+  }).select('id').single()
   if (error) throw new Error(error.message)
+  return (data as { id: number }).id
+}
+
+export type Challenge = {
+  id: number
+  mode: RunInput['mode']
+  alias: string
+  score: number
+  avg_ms: number
+  best_ms: number
+}
+
+/** Lee una partida guardada para usarla como desafío (los valores vienen del servidor, no del enlace). */
+export async function fetchChallenge(id: number): Promise<Challenge | null> {
+  if (!supabase || !Number.isSafeInteger(id) || id <= 0) return null
+  const { data, error } = await supabase
+    .from('runs')
+    .select('id, mode, score, avg_ms, best_ms, players(alias)')
+    .eq('id', id)
+    .maybeSingle()
+  if (error || !data) return null
+  const d = data as unknown as { id: number; mode: RunInput['mode']; score: number | null; avg_ms: number; best_ms: number; players: { alias: string } | null }
+  return { id: d.id, mode: d.mode, alias: d.players?.alias ?? 'Alguien', score: d.score ?? 0, avg_ms: d.avg_ms, best_ms: d.best_ms }
 }
 
 export async function fetchLeaderboard(mode: RunInput['mode'], limit = 20): Promise<LeaderRow[]> {

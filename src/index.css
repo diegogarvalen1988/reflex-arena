@@ -209,6 +209,14 @@ body { min-height: 100dvh; background: radial-gradient(1200px 600px at 50% -10%,
 .live-dot { color: var(--red); font-weight: 800; }
 .live-dot::before { content: '●'; animation: pulse 1s infinite; margin-right: 2px; }
 
+/* desafíos y compartir */
+.challenge-banner { display: flex; flex-direction: column; gap: 10px; text-align: center; border-color: var(--magenta); box-shadow: 0 0 30px rgba(255,61,210,.25); width: 100%; }
+.challenge-result { text-align: center; }
+.challenge-result.win { border-color: var(--lime); box-shadow: 0 0 30px rgba(198,255,61,.3); }
+.challenge-result.lose { border-color: var(--red); }
+.share { display: flex; flex-direction: column; gap: 10px; align-items: center; text-align: center; }
+.linklike { background: none; border: 0; color: var(--cyan); text-decoration: underline; cursor: pointer; font: inherit; padding: 4px; }
+
 @media (min-width: 900px) {
   .screen { max-width: 640px; }
   .arena { min-height: 62vh; }
