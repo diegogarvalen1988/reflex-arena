@@ -35,6 +35,7 @@ import {
 } from './engine'
 import { canVibrate, prefs, setHaptic, setSound, sfx, unlockAudio } from './feedback'
 import { challengeUrl, copyText, renderCard, shareLink } from './share'
+import { ACHIEVEMENTS, evaluate, nextTier, tierFor, unlocked, type Achievement } from './progression'
 
 type Screen = 'home' | 'game' | 'result' | 'board'
 type Phase = 'countdown' | 'waiting' | 'go' | Outcome | 'done'
@@ -210,6 +211,9 @@ function Home({
 }) {
   const [sel, setSel] = useState<Mode>(mode === 'daily' ? 'classic' : mode)
   useEffect(() => setSel(mode === 'daily' ? 'classic' : mode), [mode])
+  const [showAch, setShowAch] = useState(false)
+  const have = unlocked()
+  const bestTier = tierFor(readPB('classic')?.avg ?? null)
   const [myPos, setMyPos] = useState<{ position: number; total: number } | null>(null)
   const dailyPb = daily ? readDailyBest(daily.day) : null
   useEffect(() => {
@@ -291,10 +295,27 @@ function Home({
           ? `Tu récord en ${MODES[sel].name}: ${sel === 'classic' ? `${pb.avg} ms` : `${pb.score.toLocaleString('es-CL')} pts`}`
           : MODES[sel].rule}
         {alias && <> · Jugador: <strong className="cyan">{alias}</strong></>}
+        {bestTier && <> · <strong style={{ color: bestTier.color }}>◆ {bestTier.name}</strong></>}
       </p>
-      <button className="btn btn-ghost" onClick={onBoard}>
-        🏆 Rankings
-      </button>
+      <div className="row center">
+        <button className="btn btn-ghost" onClick={onBoard}>
+          🏆 Rankings
+        </button>
+        <button className="btn btn-ghost" onClick={() => setShowAch((v) => !v)} aria-expanded={showAch}>
+          🏅 Logros {have.size}/{ACHIEVEMENTS.length}
+        </button>
+      </div>
+      {showAch && (
+        <ul className="ach-grid" aria-label="Logros">
+          {ACHIEVEMENTS.map((a) => (
+            <li key={a.id} className={have.has(a.id) ? 'got' : ''}>
+              <span className="ach-icon" aria-hidden="true">{have.has(a.id) ? a.icon : '🔒'}</span>
+              <strong>{a.name}</strong>
+              <small>{a.desc}</small>
+            </li>
+          ))}
+        </ul>
+      )}
     </main>
   )
 }
@@ -709,6 +730,11 @@ function Result({
         ? s.avg !== null && s.avg < challenge.avg_ms
         : s.score > challenge.score
       : false
+  const tier = tierFor(s.avg)
+  const next = nextTier(s.avg)
+  const [fresh] = useState<Achievement[]>(() =>
+    evaluate({ mode, s, results, newRecord: isRecord && prev !== null, wonChallenge: won }),
+  )
 
   const shareCard = async (withChallenge: boolean) => {
     const name = localStorage.getItem(LS_ALIAS)
@@ -721,6 +747,7 @@ function Result({
       maxCombo: s.maxCombo,
       accuracy: s.accuracy,
       alias: withChallenge ? name : null,
+      tier: tier ? { name: tier.name, color: tier.color } : undefined,
       headline: mode === 'classic' && s.avg ? `${s.avg} ms de promedio` : `${s.hits} aciertos`,
     })
     const file = blob ? new File([blob], 'reflex-arena.png', { type: 'image/png' }) : undefined
@@ -734,7 +761,7 @@ function Result({
   const downloadCard = async () => {
     const blob = await renderCard({
       mode: MODES[mode].name, score: s.score, avg: s.avg, best: s.best, maxCombo: s.maxCombo, accuracy: s.accuracy,
-      alias: localStorage.getItem(LS_ALIAS), headline: mode === 'classic' && s.avg ? `${s.avg} ms de promedio` : `${s.hits} aciertos`,
+      alias: localStorage.getItem(LS_ALIAS), tier: tier ? { name: tier.name, color: tier.color } : undefined, headline: mode === 'classic' && s.avg ? `${s.avg} ms de promedio` : `${s.hits} aciertos`,
     })
     if (!blob) return
     const a = document.createElement('a')
@@ -839,7 +866,37 @@ function Result({
         <Stat label="Aciertos" value={`${s.hits}`} />
         <Stat label="Errores" value={`${s.errors}`} cls={s.errors ? 'bad-text' : ''} />
       </div>
+      {tier && (
+        <div className="card tier-card" style={{ ['--tier' as string]: tier.color }}>
+          <span className="tier-badge">◆ {tier.name}</span>
+          {next ? (
+            <>
+              <div className="tier-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(next.progress * 100)} aria-label={`Progreso hacia ${next.tier.name}`}>
+                <span style={{ transform: `scaleX(${next.progress})`, background: next.tier.color }} />
+              </div>
+              <span className="muted small">
+                Baja tu promedio <strong>{next.gap} ms</strong> para llegar a <strong style={{ color: next.tier.color }}>{next.tier.name}</strong>
+              </span>
+            </>
+          ) : (
+            <span className="muted small">Categoría máxima. Eres parte de la élite.</span>
+          )}
+        </div>
+      )}
       {rating && <p className="rating">{rating}</p>}
+      {fresh.length > 0 && (
+        <div className="achievements-new" role="status">
+          {fresh.map((a, i) => (
+            <div key={a.id} className="ach-toast" style={{ animationDelay: `${i * 0.12}s` }}>
+              <span className="ach-icon">{a.icon}</span>
+              <span>
+                <strong>Logro desbloqueado: {a.name}</strong>
+                <small>{a.desc}</small>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {results.length > 0 && (
         <div className="chart" aria-label="Tiempos por ronda">

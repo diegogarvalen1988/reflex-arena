@@ -209,6 +209,24 @@ body { min-height: 100dvh; background: radial-gradient(1200px 600px at 50% -10%,
 .live-dot { color: var(--red); font-weight: 800; }
 .live-dot::before { content: '●'; animation: pulse 1s infinite; margin-right: 2px; }
 
+/* categorías y logros */
+.tier-card { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; border-color: var(--tier); box-shadow: 0 0 26px color-mix(in srgb, var(--tier) 30%, transparent); }
+.tier-badge { font-weight: 900; font-size: 1.5rem; letter-spacing: .12em; text-transform: uppercase; color: var(--tier); text-shadow: 0 0 18px var(--tier); }
+.tier-bar { width: 100%; height: 8px; border-radius: 99px; background: rgba(255,255,255,.08); overflow: hidden; }
+.tier-bar span { display: block; height: 100%; transform-origin: left; border-radius: 99px; transition: transform .8s ease-out; }
+.achievements-new { display: grid; gap: 8px; }
+.ach-toast { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-radius: 14px; background: linear-gradient(135deg, rgba(255,213,74,.16), rgba(255,61,210,.1)); border: 1px solid #ffd54a; animation: toast .45s cubic-bezier(.2,1.4,.4,1) both; }
+.ach-toast strong { display: block; color: #ffd54a; }
+.ach-toast small { color: #c8d3ea; }
+.ach-icon { font-size: 1.6rem; }
+@keyframes toast { from { transform: translateY(12px) scale(.9); opacity: 0; } to { transform: none; opacity: 1; } }
+.ach-grid { list-style: none; margin: 0; padding: 0; width: 100%; display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; text-align: left; }
+.ach-grid li { display: grid; grid-template-columns: auto 1fr; column-gap: 8px; align-items: center; padding: 10px; border-radius: 12px; background: var(--panel); border: 1px solid rgba(255,255,255,.08); opacity: .55; }
+.ach-grid li.got { opacity: 1; border-color: rgba(255,213,74,.6); }
+.ach-grid .ach-icon { grid-row: span 2; font-size: 1.3rem; }
+.ach-grid strong { font-size: .85rem; }
+.ach-grid small { font-size: .72rem; color: var(--muted); }
+
 /* diario */
 .daily-card { width: 100%; display: flex; flex-direction: column; gap: 8px; text-align: left; border-color: rgba(255,176,46,.55); background: linear-gradient(135deg, rgba(255,176,46,.14), rgba(255,61,210,.08)), var(--panel); box-shadow: 0 0 30px rgba(255,176,46,.15); }
 .daily-card .eyebrow { color: var(--amber); text-align: left; }
