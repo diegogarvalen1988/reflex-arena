@@ -20,6 +20,7 @@ export type LeaderRow = {
   best_ms: number
   rounds_completed: number
   created_at: string
+  position?: number
 }
 
 export const ALIAS_RE = /^[A-Za-z0-9_\-ÁÉÍÓÚÑáéíóúñ ]{2,16}$/
@@ -42,7 +43,7 @@ async function ensureSession(): Promise<string> {
 }
 
 export type RunInput = {
-  mode: 'classic' | 'speed' | 'survival'
+  mode: 'classic' | 'speed' | 'survival' | 'daily'
   avg: number
   best: number
   hits: number
@@ -98,6 +99,43 @@ export async function fetchChallenge(id: number): Promise<Challenge | null> {
   if (error || !data) return null
   const d = data as unknown as { id: number; mode: RunInput['mode']; score: number | null; avg_ms: number; best_ms: number; players: { alias: string } | null }
   return { id: d.id, mode: d.mode, alias: d.players?.alias ?? 'Alguien', score: d.score ?? 0, avg_ms: d.avg_ms, best_ms: d.best_ms }
+}
+
+/** Día del desafío según el reloj del servidor (hora de Santiago). */
+export async function fetchDailyDay(): Promise<{ day: string; fromServer: boolean }> {
+  if (supabase) {
+    const { data, error } = await supabase.rpc('daily_info')
+    const day = (data as { day?: string } | null)?.day
+    if (!error && day) return { day, fromServer: true }
+  }
+  // alternativa sin servidor: fecha local de Santiago
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago' }).format(new Date())
+  return { day, fromServer: false }
+}
+
+export async function fetchDailyBoard(day: string, limit = 25): Promise<LeaderRow[]> {
+  if (!supabase) return []
+  const { data, error } = await supabase
+    .from('leaderboard_daily')
+    .select('id, player_id, alias, avg_ms, best_ms, rounds_completed, score, max_combo, created_at, position')
+    .eq('challenge_day', day)
+    .order('position', { ascending: true })
+    .limit(limit)
+  if (error) throw new Error(error.message)
+  return (data ?? []) as LeaderRow[]
+}
+
+/** Posición del jugador actual en el ranking diario y total de participantes. */
+export async function fetchMyDailyPosition(day: string): Promise<{ position: number; total: number } | null> {
+  if (!supabase) return null
+  const uid = await currentUserId()
+  if (!uid) return null
+  const [mine, all] = await Promise.all([
+    supabase.from('leaderboard_daily').select('position').eq('challenge_day', day).eq('player_id', uid).maybeSingle(),
+    supabase.from('leaderboard_daily').select('id', { count: 'exact', head: true }).eq('challenge_day', day),
+  ])
+  const pos = (mine.data as { position?: number } | null)?.position
+  return pos ? { position: pos, total: all.count ?? pos } : null
 }
 
 export async function fetchLeaderboard(mode: RunInput['mode'], limit = 20): Promise<LeaderRow[]> {

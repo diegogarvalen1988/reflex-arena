@@ -1,14 +1,16 @@
 // Reglas puras de Reflex Arena (sin React) para poder probarlas.
 
-export type Mode = 'classic' | 'speed' | 'survival'
+export type Mode = 'classic' | 'speed' | 'survival' | 'daily'
 
 export const MODES: Record<Mode, { name: string; tagline: string; rule: string }> = {
   classic: { name: 'Classic', tagline: '5 rondas · menor promedio gana', rule: 'Cinco rondas. Espera ¡YA! y toca el objetivo.' },
   speed: { name: 'Speed', tagline: '30 segundos · máxima puntuación', rule: 'Todos los objetivos que puedas en 30 s.' },
   survival: { name: 'Survival', tagline: '3 vidas · cada vez más difícil', rule: 'Cada ronda es más rápida. Pierdes con 3 errores.' },
+  daily: { name: 'Diario', tagline: '8 rondas · misma secuencia para todos', rule: 'La misma secuencia para todo el mundo hoy.' },
 }
 
 export const CLASSIC_ROUNDS = 5
+export const DAILY_ROUNDS = 8
 export const SPEED_SECONDS = 30
 export const SURVIVAL_LIVES = 3
 
@@ -19,6 +21,7 @@ export type RoundResult = { kind: Outcome; ms: number | null; points: number; bo
 export function difficulty(mode: Mode, round: number): number {
   if (mode === 'classic') return Math.min(1, round / (CLASSIC_ROUNDS - 1))
   if (mode === 'speed') return Math.min(1, round / 25)
+  if (mode === 'daily') return Math.min(1, round / (DAILY_ROUNDS - 1))
   return Math.min(1, round / 14)
 }
 
@@ -31,6 +34,7 @@ export function delayRange(mode: Mode, d: number): [number, number] {
 /** Tiempo máximo para tocar tras ¡YA! antes de contar como lento. */
 export function timeLimit(mode: Mode, d: number): number {
   if (mode === 'classic') return 2000
+  if (mode === 'daily') return 1500
   if (mode === 'speed') return 1200 - 400 * d
   return 1100 - 600 * d
 }
@@ -96,4 +100,40 @@ export function isBetter(mode: Mode, a: Summary, prev: { avg: number | null; sco
   if (!prev) return a.hits > 0
   if (mode === 'classic') return a.avg !== null && (prev.avg === null || a.avg < prev.avg)
   return a.score > prev.score
+}
+
+/** Número de rondas fijo del modo (null = sin límite fijo). */
+export function fixedRounds(mode: Mode): number | null {
+  return mode === 'classic' ? CLASSIC_ROUNDS : mode === 'daily' ? DAILY_ROUNDS : null
+}
+
+/** Hash FNV-1a de 32 bits para convertir el día en semilla. */
+export function hashSeed(text: string): number {
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return h >>> 0
+}
+
+/** PRNG determinista (mulberry32): misma semilla → misma secuencia en cualquier dispositivo. */
+export function seededRandom(seed: number): () => number {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/** Plan de rondas del desafío diario: esperas y posiciones relativas (0..1) iguales para todos. */
+export function dailyPlan(day: string): { delay: number; fx: number; fy: number }[] {
+  const rnd = seededRandom(hashSeed(`reflex-arena:${day}`))
+  return Array.from({ length: DAILY_ROUNDS }, (_, i) => {
+    const [lo, hi] = delayRange('daily', difficulty('daily', i))
+    return { delay: Math.round(lo + rnd() * (hi - lo)), fx: rnd(), fy: rnd() }
+  })
 }

@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type PointerE
 import {
   currentUserId,
   fetchChallenge,
+  fetchDailyBoard,
+  fetchDailyDay,
   fetchLeaderboard,
+  fetchMyDailyPosition,
   type Challenge,
   isOnline,
   saveRun,
@@ -11,8 +14,9 @@ import {
   type LeaderRow,
 } from './supabase'
 import {
-  CLASSIC_ROUNDS,
   MODES,
+  dailyPlan,
+  fixedRounds,
   SPEED_SECONDS,
   SURVIVAL_LIVES,
   delayRange,
@@ -38,8 +42,25 @@ type Phase = 'countdown' | 'waiting' | 'go' | Outcome | 'done'
 const LS_ALIAS = 'reflex-arena:alias'
 const LS_OLD_BEST = 'reflex-arena:best-avg'
 const MODE_LIST: Mode[] = ['classic', 'speed', 'survival']
+const BOARD_LIST: Mode[] = ['daily', 'classic', 'speed', 'survival']
+type Daily = { day: string; fromServer: boolean }
+
+function fmtDay(day: string) {
+  const [y, m, d] = day.split('-').map(Number)
+  const t = new Date(Date.UTC(y, m - 1, d, 12)).toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })
+  return t.charAt(0).toUpperCase() + t.slice(1)
+}
 
 type PB = { avg: number | null; score: number }
+function readDailyBest(day: string): number | null {
+  const v = localStorage.getItem(`reflex-arena:daily:${day}`)
+  return v === null ? null : Number(v)
+}
+function writeDailyBest(day: string, score: number) {
+  const prev = readDailyBest(day)
+  if (prev === null || score > prev) localStorage.setItem(`reflex-arena:daily:${day}`, String(score))
+}
+
 function readPB(mode: Mode): PB | null {
   try {
     const raw = localStorage.getItem(`reflex-arena:pb:${mode}`)
@@ -64,6 +85,10 @@ export default function App() {
   const [results, setResults] = useState<RoundResult[]>([])
   const [gameKey, setGameKey] = useState(0)
   const [challenge, setChallenge] = useState<Challenge | null>(null)
+  const [daily, setDaily] = useState<Daily | null>(null)
+  useEffect(() => {
+    void fetchDailyDay().then(setDaily)
+  }, [])
 
   // ?c=<id> → desafío basado en una partida guardada en Supabase
   useEffect(() => {
@@ -96,12 +121,13 @@ export default function App() {
       <div className="glow glow-a" aria-hidden="true" />
       <div className="glow glow-b" aria-hidden="true" />
       {screen === 'home' && (
-        <Home mode={mode} challenge={challenge} onDropChallenge={dropChallenge} onPlay={startGame} onBoard={() => setScreen('board')} />
+        <Home mode={mode} daily={daily} challenge={challenge} onDropChallenge={dropChallenge} onPlay={startGame} onBoard={() => setScreen('board')} />
       )}
       {screen === 'game' && (
         <Game
           key={gameKey}
           mode={mode}
+          day={daily?.day ?? ''}
           onExit={() => setScreen('home')}
           onFinish={(r) => {
             setResults(r)
@@ -114,12 +140,13 @@ export default function App() {
           mode={mode}
           results={results}
           challenge={challenge && challenge.mode === mode ? challenge : null}
+          day={daily?.day ?? ''}
           onReplay={() => startGame(mode)}
           onBoard={() => setScreen('board')}
           onHome={() => setScreen('home')}
         />
       )}
-      {screen === 'board' && <Board initialMode={mode} onPlay={startGame} onHome={() => setScreen('home')} />}
+      {screen === 'board' && <Board initialMode={mode} day={daily?.day ?? ''} onPlay={startGame} onHome={() => setScreen('home')} />}
       <footer className="disclaimer">
         Medición recreativa hecha en tu navegador. No es una certificación oficial de reflejos.
       </footer>
@@ -168,19 +195,26 @@ function challengeTarget(c: Challenge) {
 
 function Home({
   mode,
+  daily,
   challenge,
   onDropChallenge,
   onPlay,
   onBoard,
 }: {
   mode: Mode
+  daily: Daily | null
   challenge: Challenge | null
   onDropChallenge: () => void
   onPlay: (m: Mode) => void
   onBoard: () => void
 }) {
-  const [sel, setSel] = useState<Mode>(mode)
-  useEffect(() => setSel(mode), [mode])
+  const [sel, setSel] = useState<Mode>(mode === 'daily' ? 'classic' : mode)
+  useEffect(() => setSel(mode === 'daily' ? 'classic' : mode), [mode])
+  const [myPos, setMyPos] = useState<{ position: number; total: number } | null>(null)
+  const dailyPb = daily ? readDailyBest(daily.day) : null
+  useEffect(() => {
+    if (daily) void fetchMyDailyPosition(daily.day).then(setMyPos)
+  }, [daily])
   const alias = localStorage.getItem(LS_ALIAS)
   const pb = readPB(sel)
   return (
@@ -214,6 +248,26 @@ function Home({
           </div>
         </div>
       )}
+      <section className="card daily-card" aria-label="Desafío diario">
+        <div className="daily-head">
+          <span className="eyebrow">Desafío diario</span>
+          <span className="muted small">{daily ? fmtDay(daily.day) : 'cargando…'}</span>
+        </div>
+        <p className="daily-text">
+          8 rondas con la <strong>misma secuencia para todo el mundo</strong> hoy.
+          {myPos ? (
+            <> Tu posición: <strong className="lime">#{myPos.position}</strong> de {myPos.total}.</>
+          ) : dailyPb !== null ? (
+            <> Tu mejor hoy: <strong className="lime">{dailyPb.toLocaleString('es-CL')} pts</strong>.</>
+          ) : (
+            <> Aún no juegas hoy.</>
+          )}
+        </p>
+        <button className="btn btn-daily" onClick={() => onPlay('daily')} disabled={!daily}>
+          ☀️ Jugar desafío de hoy
+        </button>
+      </section>
+
       <div className="modes" role="radiogroup" aria-label="Modo de juego">
         {MODE_LIST.map((m) => (
           <button
@@ -250,7 +304,9 @@ function Home({
 type Target = { x: number; y: number; size: number }
 type Burst = { id: number; x: number; y: number; hue: string }
 
-function Game({ mode, onFinish, onExit }: { mode: Mode; onFinish: (r: RoundResult[]) => void; onExit: () => void }) {
+function Game({ mode, day, onFinish, onExit }: { mode: Mode; day: string; onFinish: (r: RoundResult[]) => void; onExit: () => void }) {
+  const planRef = useRef(mode === 'daily' ? dailyPlan(day) : null)
+  const totalRounds = fixedRounds(mode)
   const [phase, setPhaseState] = useState<Phase>('countdown')
   const [count, setCount] = useState(3)
   const [round, setRound] = useState(0)
@@ -308,6 +364,7 @@ function Game({ mode, onFinish, onExit }: { mode: Mode; onFinish: (r: RoundResul
     if (finishedRef.current) return
     if (mode === 'speed' && speedEndRef.current && performance.now() >= speedEndRef.current) return finish()
     const d = difficulty(mode, roundRef.current)
+    const step = planRef.current?.[roundRef.current]
     const [lo, hi] = delayRange(mode, d)
     goAtRef.current = null
     lockedRef.current = false
@@ -321,8 +378,8 @@ function Game({ mode, onFinish, onExit }: { mode: Mode; onFinish: (r: RoundResul
       const pad = 12
       setTarget({
         size,
-        x: pad + Math.random() * Math.max(0, w - size - pad * 2),
-        y: pad + Math.random() * Math.max(0, h - size - pad * 2),
+        x: pad + (step ? step.fx : Math.random()) * Math.max(0, w - size - pad * 2),
+        y: pad + (step ? step.fy : Math.random()) * Math.max(0, h - size - pad * 2),
       })
       setPhase('go')
       sfx.go()
@@ -331,7 +388,7 @@ function Game({ mode, onFinish, onExit }: { mode: Mode; onFinish: (r: RoundResul
         goAtRef.current = performance.now()
       })
       later(() => resolve(scoreError('slow')), timeLimit(mode, d))
-    }, lo + Math.random() * (hi - lo))
+    }, step ? step.delay : lo + Math.random() * (hi - lo))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, finish])
 
@@ -367,7 +424,7 @@ function Game({ mode, onFinish, onExit }: { mode: Mode; onFinish: (r: RoundResul
     }
     const next = roundRef.current + 1
     const done =
-      (mode === 'classic' && next >= CLASSIC_ROUNDS) || (mode === 'survival' && livesRef.current <= 0)
+      (totalRounds !== null && next >= totalRounds) || (mode === 'survival' && livesRef.current <= 0)
     later(
       () => {
         if (done) return finish()
@@ -486,7 +543,7 @@ function Game({ mode, onFinish, onExit }: { mode: Mode; onFinish: (r: RoundResul
         <div className="hud-mid">
           <span className="hud-mode">{MODES[mode].name}</span>
           <span className="hud-round" aria-live="polite">
-            {mode === 'classic' && `Ronda ${Math.min(round + 1, CLASSIC_ROUNDS)} de ${CLASSIC_ROUNDS}`}
+            {totalRounds !== null && `Ronda ${Math.min(round + 1, totalRounds)} de ${totalRounds}`}
             {mode === 'speed' && `${(timeLeft / 1000).toFixed(1)} s`}
             {mode === 'survival' && `Ronda ${round + 1}`}
           </span>
@@ -498,9 +555,9 @@ function Game({ mode, onFinish, onExit }: { mode: Mode; onFinish: (r: RoundResul
       </header>
 
       <div className="hud-row">
-        {mode === 'classic' && (
-          <ol className="progress" aria-label="Progreso de rondas">
-            {Array.from({ length: CLASSIC_ROUNDS }).map((_, i) => {
+        {totalRounds !== null && (
+          <ol className="progress" style={{ gridTemplateColumns: `repeat(${totalRounds}, 1fr)` }} aria-label="Progreso de rondas">
+            {Array.from({ length: totalRounds }).map((_, i) => {
               const r = done[i]
               const cls = r ? (r.kind === 'hit' ? 'ok' : 'bad') : i === round ? 'cur' : ''
               return (
@@ -609,6 +666,7 @@ function Result({
   mode,
   results,
   challenge,
+  day,
   onReplay,
   onBoard,
   onHome,
@@ -616,6 +674,7 @@ function Result({
   mode: Mode
   results: RoundResult[]
   challenge: Challenge | null
+  day: string
   onReplay: () => void
   onBoard: () => void
   onHome: () => void
@@ -638,6 +697,11 @@ function Result({
   const canSave = isOnline && s.avg !== null && s.best !== null && s.hits > 0
   const savingRef = useRef(false)
   const [runId, setRunId] = useState<number | null>(null)
+  const [dailyPos, setDailyPos] = useState<{ position: number; total: number } | null>(null)
+  useEffect(() => {
+    if (mode === 'daily' && day && s.hits > 0) writeDailyBest(day, s.score)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const [shareMsg, setShareMsg] = useState('')
   const won =
     challenge && s.hits > 0
@@ -689,7 +753,7 @@ function Result({
         mode,
         avg: s.avg!,
         best: s.best!,
-        hits: mode === 'classic' ? Math.min(s.hits, CLASSIC_ROUNDS) : s.hits,
+        hits: Math.min(s.hits, fixedRounds(mode) ?? s.hits),
         score: s.score,
         maxCombo: s.maxCombo,
         errors: s.errors,
@@ -697,6 +761,7 @@ function Result({
       localStorage.setItem(LS_ALIAS, name.trim())
       setRunId(id)
       setStatus('saved')
+      if (mode === 'daily' && day) setDailyPos(await fetchMyDailyPosition(day))
     } catch (ex) {
       savingRef.current = false
       setErrMsg(ex instanceof Error ? ex.message : String(ex))
@@ -759,6 +824,12 @@ function Result({
           </span>
         )}
       </div>
+
+      {dailyPos && (
+        <div className="card daily-pos" role="status">
+          ☀️ Posición en el desafío de hoy: <strong className="lime">#{dailyPos.position}</strong> de {dailyPos.total}
+        </div>
+      )}
 
       <div className="stats">
         <Stat label="Promedio" value={s.avg ? `${s.avg}` : '—'} unit="ms" cls="cyan" />
@@ -876,7 +947,7 @@ function Stat({ label, value, unit, cls = '' }: { label: string; value: string; 
 
 /* ---------------- Ranking ---------------- */
 
-function Board({ initialMode, onPlay, onHome }: { initialMode: Mode; onPlay: (m: Mode) => void; onHome: () => void }) {
+function Board({ initialMode, day, onPlay, onHome }: { initialMode: Mode; day: string; onPlay: (m: Mode) => void; onHome: () => void }) {
   const [mode, setMode] = useState<Mode>(initialMode)
   const [rows, setRows] = useState<LeaderRow[]>([])
   const [loading, setLoading] = useState(isOnline)
@@ -890,7 +961,7 @@ function Board({ initialMode, onPlay, onHome }: { initialMode: Mode; onPlay: (m:
     if (!isOnline) return
     setLoading(true)
     try {
-      const data = await fetchLeaderboard(m, 25)
+      const data = m === 'daily' ? (day ? await fetchDailyBoard(day, 25) : []) : await fetchLeaderboard(m, 25)
       if (modeRef.current === m) setRows(data)
       setError(null)
     } catch (e) {
@@ -898,7 +969,7 @@ function Board({ initialMode, onPlay, onHome }: { initialMode: Mode; onPlay: (m:
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [day])
 
   useEffect(() => {
     void load(mode)
@@ -917,13 +988,14 @@ function Board({ initialMode, onPlay, onHome }: { initialMode: Mode; onPlay: (m:
     <main className="screen board">
       <h2 className="section-title">Rankings</h2>
       <div className="tabs" role="tablist" aria-label="Modo">
-        {MODE_LIST.map((m) => (
+        {BOARD_LIST.map((m) => (
           <button key={m} role="tab" aria-selected={mode === m} className={`tab ${mode === m ? 'sel' : ''}`} onClick={() => setMode(m)}>
             {MODES[m].name}
           </button>
         ))}
       </div>
       <p className="muted small center-text">
+        {mode === 'daily' && day ? `${fmtDay(day)} · ` : ''}
         {mode === 'classic' ? 'Menor promedio gana' : 'Mayor puntuación gana'} · mejor partida por jugador
         {live && <span className="live-dot"> EN VIVO</span>}
       </p>
@@ -936,7 +1008,7 @@ function Board({ initialMode, onPlay, onHome }: { initialMode: Mode; onPlay: (m:
         <ol className="leaderboard">
           {rows.map((r, i) => (
             <li key={r.id} className={r.player_id && r.player_id === me ? 'me' : ''}>
-              <span className={`pos pos-${i + 1}`}>{i + 1}</span>
+              <span className={`pos pos-${r.position ?? i + 1}`}>{r.position ?? i + 1}</span>
               <span className="alias">
                 {r.alias}
                 {r.player_id && r.player_id === me && <em className="you"> tú</em>}

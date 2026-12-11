@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { delayRange, difficulty, isBetter, multiplier, scoreError, scoreHit, summarize, targetSize, timeLimit } from './engine'
+import { dailyPlan, delayRange, difficulty, isBetter, multiplier, scoreError, scoreHit, summarize, targetSize, timeLimit } from './engine'
 
 describe('engine', () => {
   it('dificultad sube entre rondas y se acota', () => {
@@ -35,5 +35,16 @@ describe('engine', () => {
   })
   it('puntuación por acierto respeta el límite de la base de datos (≤ 5100)', () => {
     expect(scoreHit(80, 100).points).toBeLessThanOrEqual(5100)
+  })
+  it('plan diario determinista y distinto cada día', () => {
+    const a = dailyPlan('2026-12-10')
+    expect(a).toEqual(dailyPlan('2026-12-10'))
+    expect(a).toHaveLength(8)
+    expect(a).not.toEqual(dailyPlan('2026-12-11'))
+    a.forEach((r) => {
+      expect(r.fx).toBeGreaterThanOrEqual(0)
+      expect(r.fx).toBeLessThan(1)
+      expect(r.delay).toBeGreaterThan(0)
+    })
   })
 })

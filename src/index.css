@@ -202,12 +202,20 @@ body { min-height: 100dvh; background: radial-gradient(1200px 600px at 50% -10%,
 @keyframes fall { to { transform: translate(var(--x), 105vh) rotate(720deg); opacity: .6; } }
 
 /* ranking */
-.tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 4px; border-radius: 14px; background: rgba(255,255,255,.04); }
-.tab { font: inherit; font-weight: 800; padding: 10px; min-height: 44px; border: 0; border-radius: 10px; background: transparent; color: var(--muted); cursor: pointer; text-transform: uppercase; letter-spacing: .06em; }
+.tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 4px; border-radius: 14px; background: rgba(255,255,255,.04); }
+.tab { font: inherit; font-weight: 800; padding: 10px 4px; font-size: .8rem; min-height: 44px; border: 0; border-radius: 10px; background: transparent; color: var(--muted); cursor: pointer; text-transform: uppercase; letter-spacing: .06em; }
 .tab.sel { background: rgba(0,240,255,.14); color: var(--cyan); box-shadow: inset 0 0 0 1px var(--cyan); }
 .you { font-style: normal; font-size: .75rem; color: var(--lime); margin-left: 4px; }
 .live-dot { color: var(--red); font-weight: 800; }
 .live-dot::before { content: '●'; animation: pulse 1s infinite; margin-right: 2px; }
+
+/* diario */
+.daily-card { width: 100%; display: flex; flex-direction: column; gap: 8px; text-align: left; border-color: rgba(255,176,46,.55); background: linear-gradient(135deg, rgba(255,176,46,.14), rgba(255,61,210,.08)), var(--panel); box-shadow: 0 0 30px rgba(255,176,46,.15); }
+.daily-card .eyebrow { color: var(--amber); text-align: left; }
+.daily-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.daily-text { margin: 0; color: #d6def0; font-size: .95rem; }
+.btn-daily { background: linear-gradient(135deg, var(--amber), var(--magenta)); color: #1a0510; box-shadow: 0 0 22px rgba(255,176,46,.35); }
+.daily-pos { text-align: center; border-color: var(--amber); }
 
 /* desafíos y compartir */
 .challenge-banner { display: flex; flex-direction: column; gap: 10px; text-align: center; border-color: var(--magenta); box-shadow: 0 0 30px rgba(255,61,210,.25); width: 100%; }
